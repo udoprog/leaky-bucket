@@ -1,21 +1,15 @@
 use std::future::Future;
 use std::sync::Arc;
-use std::task::Context;
+use std::task::{Context, Waker};
 
 use leaky_bucket::RateLimiter;
-
-struct Waker;
-
-impl std::task::Wake for Waker {
-    fn wake(self: Arc<Self>) {}
-}
 
 #[tokio::main]
 async fn main() {
     let limiter = Arc::new(RateLimiter::builder().build());
 
-    let waker = Arc::new(Waker).into();
-    let mut cx = Context::from_waker(&waker);
+    let waker = Waker::noop();
+    let mut cx = Context::from_waker(waker);
 
     let mut a0 = Box::pin(limiter.acquire(1));
     // Poll once to ensure that the core task is assigned.

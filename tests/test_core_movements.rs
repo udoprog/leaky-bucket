@@ -1,15 +1,8 @@
 use std::future::Future;
-use std::sync::Arc;
-use std::task::{Context, Wake};
+use std::task::{Context, Waker};
 
 use leaky_bucket::RateLimiter;
 use tokio::time::Duration;
-
-struct Waker;
-
-impl Wake for Waker {
-    fn wake(self: Arc<Self>) {}
-}
 
 #[tokio::test(start_paused = true)]
 async fn test_drop_core() {
@@ -17,8 +10,8 @@ async fn test_drop_core() {
         .interval(Duration::from_millis(50))
         .build();
 
-    let waker = Arc::new(Waker).into();
-    let mut cx = Context::from_waker(&waker);
+    let waker = Waker::noop();
+    let mut cx = Context::from_waker(waker);
 
     // Test that dropping a core task restores the ability to acquire new cores.
     let a1 = limiter.acquire(1);
@@ -50,8 +43,8 @@ async fn test_core_move() {
         .interval(Duration::from_millis(50))
         .build();
 
-    let waker = Arc::new(Waker).into();
-    let mut cx = Context::from_waker(&waker);
+    let waker = Waker::noop();
+    let mut cx = Context::from_waker(waker);
 
     // Test that dropping a core task restores the ability to acquire new cores.
     let a1 = limiter.acquire(1);

@@ -1,16 +1,9 @@
 use std::future::Future;
 use std::pin::pin;
-use std::sync::Arc;
-use std::task::Context;
+use std::task::{Context, Waker};
 
 use leaky_bucket::RateLimiter;
 use tokio::time;
-
-struct Waker;
-
-impl std::task::Wake for Waker {
-    fn wake(self: Arc<Self>) {}
-}
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn test_try_acquire() {
@@ -30,8 +23,8 @@ async fn test_try_acquire() {
 async fn test_try_acquire_contended() {
     let limiter = RateLimiter::builder().refill(2).initial(1).build();
 
-    let waker = Arc::new(Waker).into();
-    let mut cx = Context::from_waker(&waker);
+    let waker = Waker::noop();
+    let mut cx = Context::from_waker(waker);
 
     {
         let mut waiting = pin!(limiter.acquire(1));

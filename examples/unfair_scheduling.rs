@@ -31,9 +31,7 @@ async fn grind(what: &str, limiter: &Arc<RateLimiter>) -> Result<()> {
     let max = results.iter().max().unwrap();
 
     println!("# {what}");
-    println! {
-        "Max: {max}ms, Total: {total}ms"
-    };
+    println!("Max: {max}ms, Total: {total}ms");
 
     println!("Timings:");
 

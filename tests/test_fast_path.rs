@@ -1,16 +1,10 @@
 use std::future::Future;
 use std::pin::pin;
 use std::sync::Arc;
-use std::task::Context;
+use std::task::{Context, Waker};
 use std::thread;
 
 use leaky_bucket::RateLimiter;
-
-struct Waker;
-
-impl std::task::Wake for Waker {
-    fn wake(self: Arc<Self>) {}
-}
 
 #[test]
 fn test_fast_paths() {
@@ -28,8 +22,8 @@ fn test_fast_paths() {
         let limiter = limiter.clone();
 
         threads.push(thread::spawn(move || {
-            let waker = Arc::new(Waker).into();
-            let mut cx = Context::from_waker(&waker);
+            let waker = Waker::noop();
+            let mut cx = Context::from_waker(waker);
 
             for _ in 0..100 {
                 let acquire = pin!(limiter.acquire(1));
