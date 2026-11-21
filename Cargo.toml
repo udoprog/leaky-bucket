@@ -1,13 +1,12 @@
 [package]
 name = "leaky-bucket"
-version = "1.1.2"
+version = "1.1.3"
 authors = ["John-John Tedro <udoprog@tedro.se>"]
 edition = "2018"
 rust-version = "1.95"
 description = "A token-based rate limiter based on the leaky bucket algorithm."
 documentation = "https://docs.rs/leaky-bucket"
 readme = "README.md"
-homepage = "https://github.com/udoprog/leaky-bucket"
 repository = "https://github.com/udoprog/leaky-bucket"
 license = "MIT OR Apache-2.0"
 keywords = ["async", "futures", "ratelimit", "throttle", "tokenbucket"]
