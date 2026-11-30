@@ -13,23 +13,29 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
+  build:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        rust: ['1.95', stable]
     steps:
     - uses: actions/checkout@v7
-    - uses: dtolnay/rust-toolchain@master
-      with:
-        toolchain: ${{matrix.rust}}
-    - run: cargo build
-    - run: cargo build --features tracing
+    - uses: dtolnay/rust-toolchain@stable
+    - run: cargo build --lib
+    - run: cargo build --lib --no-default-features
+    - run: cargo build --lib --all-features
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+    - uses: dtolnay/rust-toolchain@stable
     - run: cargo test --all-targets --all-features
-      if: matrix.rust == 'stable'
-    - run: cargo test --doc
-      if: matrix.rust == 'stable'
+    - run: cargo test --doc --all-features
+
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+    - uses: dtolnay/rust-toolchain@1.95
+    - run: cargo build --lib --all-features
 
   clippy:
     runs-on: ubuntu-latest
