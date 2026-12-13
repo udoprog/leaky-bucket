@@ -1504,7 +1504,9 @@ pin_project! {
             let mut s = lim.take();
             inner.release_remaining(&mut critical, &mut s, *permits);
 
-            if is_core {
+            // If the core is available, this might be the task that was woken to
+            // take over as core, so make sure that someone else gets woken.
+            if is_core || s.available {
                 critical.release(&mut s);
             }
 
