@@ -231,6 +231,7 @@ use core::cell::UnsafeCell;
 use core::convert::TryFrom as _;
 use core::fmt;
 use core::future::Future;
+use core::marker::PhantomPinned;
 use core::mem::{self, ManuallyDrop};
 use core::ops::{Deref, DerefMut};
 use core::pin::Pin;
@@ -287,6 +288,9 @@ struct Task {
     complete: AtomicBool,
     /// The waker associated with the node.
     waker: Option<Waker>,
+    /// Avoids mutable references to a task from being treated as exclusive, since
+    /// `complete` can be read at the same time.
+    _pin: PhantomPinned,
 }
 
 impl Task {
@@ -296,6 +300,7 @@ impl Task {
             remaining: 0,
             complete: AtomicBool::new(false),
             waker: None,
+            _pin: PhantomPinned,
         }
     }
 
@@ -928,9 +933,13 @@ fn drain_wait_queue(critical: &mut Guard<'_>, state: &mut State<'_>) {
                 break;
             }
 
+            let waker = n.waker.take();
+
+            // The task can observe this without holding the lock and free the
+            // node, so it must not be accessed beyond this point.
             n.complete.store(true, Ordering::Release);
 
-            if let Some(waker) = n.waker.take() {
+            if let Some(waker) = waker {
                 waker.wake();
             }
 
@@ -1661,6 +1670,14 @@ where
                 // the core acquired here (or elsewhere) observes that the
                 // current task has been linked up.
                 critical = lim.lock();
+
+                // We might have been completed while waiting for the lock, in
+                // which case we must not be linked again.
+                if internal.complete().load(Ordering::Acquire) {
+                    *state = AcquireFutState::Complete;
+                    return Poll::Ready(());
+                }
+
                 s = lim.take();
 
                 // Try to take over as core. If we're unsuccessful we

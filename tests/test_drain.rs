@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Wake, Waker};
 use std::thread;
 
+use futures::FutureExt;
 use leaky_bucket::RateLimiter;
 use tokio::time::{self, Duration};
 
@@ -95,4 +96,86 @@ async fn test_drop_core_while_draining_unfair() {
 #[tokio::test(start_paused = true)]
 async fn test_drop_core_after_draining() {
     drop_core_while_draining(true, 15).await;
+}
+
+/// A waiter might be completed while it is being polled and blocked on the lock,
+/// after which it must not be put back into the wait queue.
+#[tokio::test(start_paused = true)]
+async fn test_complete_while_polling() {
+    let interval = Duration::from_millis(50);
+
+    let limiter = Arc::new(
+        RateLimiter::builder()
+            .initial(0)
+            .refill(10)
+            .max(100)
+            .interval(interval)
+            .build(),
+    );
+
+    let mut noop = Context::from_waker(Waker::noop());
+
+    let mut core = Box::pin(limiter.acquire(1));
+    assert!(core.as_mut().poll(&mut noop).is_pending());
+
+    let (sender, receiver) = mpsc::channel();
+    let trigger = Waker::from(Arc::new(Trigger(Mutex::new(Some(sender)))));
+
+    let mut first = Box::pin(limiter.acquire(1));
+    let mut cx = Context::from_waker(&trigger);
+    assert!(first.as_mut().poll(&mut cx).is_pending());
+
+    let mut second = Box::pin(limiter.clone().acquire_owned(1));
+    assert!(second.as_mut().poll(&mut noop).is_pending());
+
+    let poller = thread::spawn(move || {
+        receiver.recv().unwrap();
+        let mut cx = Context::from_waker(Waker::noop());
+        second.as_mut().poll(&mut cx).is_ready()
+    });
+
+    time::advance(interval).await;
+
+    // Since the deadline has passed, this refills and completes the waiters.
+    assert!(limiter.acquire(1).now_or_never().is_some());
+    assert!(poller.join().unwrap());
+}
+
+/// Waiters can be polled and dropped by other threads as soon as they have been
+/// completed. This is primarily intended to be run under miri.
+#[tokio::test(start_paused = true)]
+async fn test_drop_as_completed() {
+    let interval = Duration::from_millis(50);
+
+    for _ in 0..10 {
+        let limiter = Arc::new(
+            RateLimiter::builder()
+                .initial(0)
+                .refill(10)
+                .max(100)
+                .interval(interval)
+                .build(),
+        );
+
+        let mut noop = Context::from_waker(Waker::noop());
+
+        let mut core = Box::pin(limiter.acquire(1));
+        assert!(core.as_mut().poll(&mut noop).is_pending());
+
+        let mut waiter = Box::pin(limiter.clone().acquire_owned(1));
+        assert!(waiter.as_mut().poll(&mut noop).is_pending());
+
+        time::advance(interval).await;
+
+        let poller = thread::spawn(move || {
+            let mut cx = Context::from_waker(Waker::noop());
+
+            while waiter.as_mut().poll(&mut cx).is_pending() {
+                thread::yield_now();
+            }
+        });
+
+        assert!(limiter.acquire(1).now_or_never().is_some());
+        poller.join().unwrap();
+    }
 }

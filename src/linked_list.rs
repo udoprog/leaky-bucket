@@ -69,10 +69,7 @@ impl<T> ops::Deref for Node<T> {
     }
 }
 
-impl<T> ops::DerefMut for Node<T>
-where
-    T: Unpin,
-{
+impl<T> ops::DerefMut for Node<T> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.value
     }
