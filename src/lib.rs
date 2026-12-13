@@ -231,7 +231,7 @@ use core::cell::UnsafeCell;
 use core::convert::TryFrom as _;
 use core::fmt;
 use core::future::Future;
-use core::mem;
+use core::mem::{self, ManuallyDrop};
 use core::ops::{Deref, DerefMut};
 use core::pin::Pin;
 use core::ptr;
@@ -264,7 +264,7 @@ const DEFAULT_REFILL_MAX_FACTOR: usize = 10;
 
 /// Interval to bump the shared mutex guard to allow other parts of the system
 /// to make process. Processes which loop should use this number to determine
-/// how many times it should loop before calling [Guard::bump].
+/// how many times it should loop before calling [State::bump].
 ///
 /// If we do not respect this limit we might inadvertently end up starving other
 /// tasks from making progress so that they can unblock.
@@ -334,13 +334,6 @@ struct Critical {
 #[repr(transparent)]
 struct Guard<'a> {
     critical: MutexGuard<'a, Critical>,
-}
-
-impl Guard<'_> {
-    #[inline]
-    fn bump(this: &mut Guard<'_>) {
-        MutexGuard::bump(&mut this.critical)
-    }
 }
 
 impl Deref for Guard<'_> {
@@ -414,8 +407,9 @@ impl Critical {
 
 /// The state taken out of a rate limiter, which is stored back when dropped.
 ///
-/// This overwrites whatever is in the rate limiter, so it must only be
-/// constructed and dropped while holding the critical lock.
+/// This overwrites whatever is in the rate limiter, so the critical lock must be
+/// held for as long as this exists. Use [`State::bump`] to temporarily release
+/// it.
 #[derive(Debug)]
 struct State<'a> {
     /// If the core is available or not.
@@ -427,6 +421,24 @@ struct State<'a> {
 }
 
 impl<'a> State<'a> {
+    /// Temporarily release the critical lock to let others make progress.
+    ///
+    /// Others might hand back permits or the core while the lock is released, so
+    /// anything they leave behind is merged into this state. Our own balance is
+    /// withheld from them, since it might be intended for tasks in the wait
+    /// queue.
+    fn bump(&mut self, critical: &mut Guard<'_>) {
+        self.lim
+            .state
+            .store(usize::from(self.available), Ordering::Release);
+
+        MutexGuard::bump(&mut critical.critical);
+
+        let other = ManuallyDrop::new(self.lim.take());
+        self.available = other.available;
+        self.balance = (self.balance + other.balance).min(self.lim.max);
+    }
+
     /// Add tokens and release any pending tasks.
     #[cfg_attr(
         feature = "tracing",
@@ -925,7 +937,7 @@ fn drain_wait_queue(critical: &mut Guard<'_>, state: &mut State<'_>) {
             bump += 1;
 
             if bump == BUMP_LIMIT {
-                Guard::bump(critical);
+                state.bump(critical);
                 bump = 0;
             }
         }
@@ -1629,7 +1641,7 @@ where
                 // the linked section stays alive for the duration of this
                 // future due to pinning guarantees.
                 internal.as_mut().link_core(&mut critical, lim);
-                Guard::bump(&mut critical);
+                s.bump(&mut critical);
                 *state = AcquireFutState::Core;
                 outer_now = Some(now);
             }
@@ -1667,7 +1679,7 @@ where
                     return Poll::Ready(());
                 }
 
-                Guard::bump(&mut critical);
+                s.bump(&mut critical);
                 *state = AcquireFutState::Core;
                 outer_now = Some(now);
             }
