@@ -231,7 +231,7 @@ use core::cell::UnsafeCell;
 use core::convert::TryFrom as _;
 use core::fmt;
 use core::future::Future;
-use core::mem::{self, ManuallyDrop};
+use core::mem;
 use core::ops::{Deref, DerefMut};
 use core::pin::Pin;
 use core::ptr;
@@ -412,10 +412,12 @@ impl Critical {
     }
 }
 
+/// The state taken out of a rate limiter, which is stored back when dropped.
+///
+/// This overwrites whatever is in the rate limiter, so it must only be
+/// constructed and dropped while holding the critical lock.
 #[derive(Debug)]
 struct State<'a> {
-    /// Original state.
-    state: usize,
     /// If the core is available or not.
     available: bool,
     /// The balance.
@@ -425,34 +427,6 @@ struct State<'a> {
 }
 
 impl<'a> State<'a> {
-    fn try_fast_path(mut self, permits: usize) -> bool {
-        let mut attempts = 0;
-
-        // Fast path where we just try to nab any available permit without
-        // locking.
-        //
-        // We do have to race against anyone else grabbing permits here when
-        // storing the state back.
-        while self.balance >= permits {
-            // Abandon fast path if we've tried too many times.
-            if attempts == BUMP_LIMIT {
-                break;
-            }
-
-            self.balance -= permits;
-
-            if let Err(new_state) = self.try_save() {
-                self = new_state;
-                attempts += 1;
-                continue;
-            }
-
-            return true;
-        }
-
-        false
-    }
-
     /// Add tokens and release any pending tasks.
     #[cfg_attr(
         feature = "tracing",
@@ -483,7 +457,6 @@ impl<'a> State<'a> {
     #[inline]
     fn decode(state: usize, lim: &'a RateLimiter) -> Self {
         State {
-            state,
             available: state & 1 == 1,
             balance: state >> 1,
             lim,
@@ -493,22 +466,6 @@ impl<'a> State<'a> {
     #[inline]
     fn encode(&self) -> usize {
         (self.balance << 1) | usize::from(self.available)
-    }
-
-    /// Try to save the state, but only succeed if it hasn't been modified.
-    #[inline]
-    fn try_save(self) -> Result<(), Self> {
-        let this = ManuallyDrop::new(self);
-
-        match this.lim.state.compare_exchange(
-            this.state,
-            this.encode(),
-            Ordering::Release,
-            Ordering::Relaxed,
-        ) {
-            Ok(_) => Ok(()),
-            Err(state) => Err(State::decode(state, this.lim)),
-        }
     }
 }
 
@@ -838,17 +795,15 @@ impl RateLimiter {
         }
     }
 
-    /// Load the current state.
-    fn load(&self) -> State<'_> {
-        State::decode(self.state.load(Ordering::Acquire), self)
-    }
-
     /// Take the current state, leaving the core state intact.
     fn take(&self) -> State<'_> {
         State::decode(self.state.swap(0, Ordering::Acquire), self)
     }
 
-    /// Try to use fast path.
+    /// Try to grab permits without locking.
+    ///
+    /// Since the critical lock is not held, the only thing this may do to the
+    /// shared state is to subtract permits from the exact value it observed.
     fn try_fast_path(&self, permits: usize) -> bool {
         if permits == 0 {
             return true;
@@ -858,7 +813,32 @@ impl RateLimiter {
             return false;
         }
 
-        self.load().try_fast_path(permits)
+        let mut current = self.state.load(Ordering::Acquire);
+
+        // We have to race against anyone else grabbing permits, so give up and
+        // fall back to locking if we've tried too many times.
+        for _ in 0..BUMP_LIMIT {
+            let mut balance = current >> 1;
+
+            if balance < permits {
+                return false;
+            }
+
+            balance -= permits;
+
+            // Leave the `available` flag as it was.
+            let new = (balance << 1) | (current & 1);
+
+            match self
+                .state
+                .compare_exchange(current, new, Ordering::Release, Ordering::Relaxed)
+            {
+                Ok(_) => return true,
+                Err(actual) => current = actual,
+            }
+        }
+
+        false
     }
 
     /// Calculate refill amount. Returning a tuple of how much to fill and remaining
